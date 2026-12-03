@@ -261,7 +261,6 @@
       } else {
         activeCourseTitle = DEFAULT_POLL_CONFIG.courseTitle;
         activeQuestions = DEFAULT_POLL_CONFIG.questions;
-        // 若資料庫尚無題目設定，由講師端自動初始化寫入預設題目
         if (isAdmin) {
           db.ref("pollConfig").set(DEFAULT_POLL_CONFIG);
         }
@@ -324,7 +323,7 @@
         }
       }
 
-      // 輕度前端防護（加入題目標題雜湊，若講師改了新題目，學員可重新投票）
+      // 輕度前端防護
       const questionSignature = `${q.id}_${q.title}`;
       const storageKey = `voted_${activeCourseTitle}_${questionSignature}`;
       const savedChoiceIdx = localStorage.getItem(storageKey);
@@ -390,7 +389,6 @@
     // 繪製／更新即時水平長條圖
     function renderBarChart(labels, counts, totalVotes) {
       const canvas = document.getElementById("resultsBarChart");
-      // 動態調整圖表高度，選項多時不會擁擠
       canvas.parentElement.style.minHeight = Math.max(240, labels.length * 64) + "px";
       const ctx = canvas.getContext("2d");
 
@@ -636,7 +634,6 @@
         questions: newQuestions
       };
 
-      // 儲存題目設定，並若題數變少時安全重設目前題號
       db.ref("pollConfig").set(payload).then(() => {
         if (currentQuestionIndex >= newQuestions.length) {
           db.ref("pollState").set({ currentQuestionIndex: 0, isLocked: false });
@@ -671,16 +668,15 @@
     }
 
     function exportAllResultsCSV() {
-      let csv = "﻿題號,題目,選項,得票數,得票率
-";
+      const NL = String.fromCharCode(10);
+      let csv = "\uFEFF題號,題目,選項,得票數,得票率" + NL;
       activeQuestions.forEach((q, qIdx) => {
         const qVotes = allVotesData[q.id] || {};
         const counts = q.options.map((_, i) => Number(qVotes[`opt_${i}`] || 0));
         const total = counts.reduce((a, b) => a + b, 0);
         q.options.forEach((opt, oIdx) => {
           const pct = total > 0 ? ((counts[oIdx] / total) * 100).toFixed(1) + "%" : "0%";
-          csv += `Q${qIdx + 1},"${q.title.replace(/"/g, '""')}","${opt.replace(/"/g, '""')}",${counts[oIdx]},${pct}
-`;
+          csv += `Q${qIdx + 1},"${q.title.replace(/"/g, '""')}","${opt.replace(/"/g, '""')}",${counts[oIdx]},${pct}` + NL;
         });
       });
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
