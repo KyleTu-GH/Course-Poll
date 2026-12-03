@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>線上課程即時互動投票</title>
+  <!-- 引入 Tailwind CSS 與 Chart.js -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script>
+  <!-- 引入 Firebase SDK (Compat 版本，單檔最易部署) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans TC", sans-serif; }
+    .option-card { transition: all 0.2s ease; }
+    .option-card:active { transform: scale(0.98); }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- 頂部狀態列 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-10">
+    <div class="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+        <h1 class="font-bold text-slate-800 text-base sm:text-lg" id="courseTitle">課程即時互動投票</h1>
+      </div>
+      <div class="text-xs sm:text-sm font-medium bg-slate-100 text-slate-600 px-3 py-1 rounded-full">
+        總投票數：<span id="totalVotesBadge" class="text-indigo-600 font-bold">0</span> 票
+      </div>
+    </div>
+  </header>
+
+  <!-- 主內容區 -->
+  <main class="flex-1 max-w-3xl w-full mx-auto px-4 py-6 sm:py-10">
+
+    <!-- 【講師控場面板】僅在網址帶有 ?admin=1 時顯示 -->
+    <section id="adminPanel" class="hidden mb-8 bg-indigo-950 text-white rounded-2xl p-5 shadow-lg border border-indigo-800">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b border-indigo-800">
+        <div class="flex items-center gap-2">
+          <span class="bg-amber-400 text-indigo-950 text-xs font-extrabold px-2 py-0.5 rounded">講師控場模式</span>
+          <span class="text-sm text-indigo-200">切換題目時，所有學員畫面將同步跳轉</span>
+        </div>
+        <button onclick="exportAllResultsCSV()" class="text-xs bg-indigo-800 hover:bg-indigo-700 px-3 py-1.5 rounded-lg transition">
+          下載全部結果 (CSV)
+        </button>
+      </div>
+
+      <!-- 題目切換按鈕群 -->
+      <div class="mb-4">
+        <label class="block text-xs text-indigo-300 mb-2">選擇目前要投影／開放的題目：</label>
+        <div id="adminQuestionTabs" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+      </div>
+
+      <!-- 控場操作列 -->
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div class="flex items-center gap-2">
+          <button id="toggleLockBtn" onclick="toggleVotingLock()" class="text-xs sm:text-sm font-semibold px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 transition">
+            目前狀態：開放投票中（點擊鎖定）
+          </button>
+          <button onclick="resetCurrentQuestionVotes()" class="text-xs sm:text-sm font-semibold px-3 py-2 rounded-lg bg-rose-600/80 hover:bg-rose-600 transition">
+            清空本題票數
+          </button>
+        </div>
+        <button onclick="toggleQRModal()" class="text-xs sm:text-sm underline text-indigo-200 hover:text-white">
+          顯示學員投票 QR Code
+        </button>
+      </div>
+    </section>
+
+    <!-- 投票卡片區 -->
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8">
+      <!-- 題目標籤與狀態 -->
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <span id="questionStepBadge" class="text-xs font-bold tracking-wider uppercase text-indigo-600 bg-indigo-50 px-3 py-1 rounded-full">
+          第 1 題 / 共 4 題
+        </span>
+        <span id="votingStatusTag" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">
+          投票進行中
+        </span>
+      </div>
+
+      <!-- 題目標題 -->
+      <h2 id="questionText" class="text-xl sm:text-2xl font-bold text-slate-900 leading-snug mb-6">
+        載入題目中...
+      </h2>
+
+      <!-- 階段一：選項按鈕區（未投票時顯示） -->
+      <div id="votingOptionsArea" class="space-y-3"></div>
+
+      <!-- 階段二：即時長條圖區（投票後、鎖定後、或講師模式時顯示） -->
+      <div id="chartResultArea" class="hidden">
+        <div id="votedNotice" class="hidden mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-sm flex items-center justify-between">
+          <span>✅ 您已完成本題投票（選擇：<strong id="myChoiceText"></strong>）</span>
+          <span class="text-xs text-indigo-500">結果即時更新中</span>
+        </div>
+
+        <div class="relative w-full" style="min-height: 260px;">
+          <canvas id="resultsBarChart"></canvas>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- QR Code 彈窗（供投影使用） -->
+  <div id="qrModal" class="hidden fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-4" onclick="toggleQRModal()">
+    <div class="bg-white rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl" onclick="event.stopPropagation()">
+      <h3 class="font-bold text-lg text-slate-800 mb-1">掃描加入即時投票</h3>
+      <p class="text-xs text-slate-500 mb-4" id="shareUrlText"></p>
+      <img id="qrImage" src="" alt="QR Code" class="mx-auto w-56 h-56 border rounded-xl p-2 mb-4" />
+      <button onclick="copyStudentUrl()" class="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm transition">
+        複製學員投票網址
+      </button>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 【1. 課前設定區】每次上課前，只需修改這裡的標題、題目與選項即可
+    // =========================================================================
+    const COURSE_TITLE = "跨界協作與目標管理｜即時互動";
+
+    const POLL_QUESTIONS = [
+      {
+        id: "q1",
+        title: "Q1. 在推動跨部門專案時，你目前遇到最大的卡點是什麼？",
+        options: [
+          "目標不一致，各部門只看自己的 KPI",
+          "資訊不透明，溝通成本極高",
+          "權責模糊，遇到問題容易互相推諉",
+          "資源有限，排程與優先順序喬不攏"
+        ]
+      },
+      {
+        id: "q2",
+        title: "Q2. 面對高影響力但立場相反的利害關係人，你通常優先採取哪種做法？",
+        options: [
+          "先私下逐一拜訪，了解對方真正的顧慮",
+          "準備完整數據與邏輯，在正式會議上說服",
+          "尋求更高層主管的支持與背書",
+          "先從雙方有共識的小專案開始建立信任"
+        ]
+      },
+      {
+        id: "q3",
+        title: "Q3. 今天的課程工具中，你最想在明天的工作上立刻嘗試哪一項？",
+        options: [
+          "利害關係人九宮格盤點表",
+          "一頁式 OGSM 目標對齊畫布",
+          "跨部門會議前的情境溝通腳本"
+        ]
+      },
+      {
+        id: "q4",
+        title: "Q4. 你給自己今天這場線上課程的投入程度打幾分？",
+        options: [
+          "100 分！全程專注且已經想到應用場景",
+          "80 分！收穫很多，需要一點時間消化",
+          "60 分！邊忙手邊工作邊聽，晚點看回放"
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // 【2. Firebase 連線設定】已為您填入專屬設定碼
+    // =========================================================================
+    const firebaseConfig = {
+      apiKey: "AIzaSyCqMqRnYg8zR0zZEMbFW7W40Mc6dCexwXk",
+      authDomain: "course-poll-5d296.firebaseapp.com",
+      databaseURL: "https://course-poll-5d296-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "course-poll-5d296",
+      storageBucket: "course-poll-5d296.firebasestorage.app",
+      messagingSenderId: "273422057865",
+      appId: "1:273422057865:web:ffee0248fbda5e8e706158",
+      measurementId: "G-LN0HSXZVXN"
+    };
+
+    // =========================================================================
+    // 以下為系統核心邏輯（無需修改）
+    // =========================================================================
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    // 判斷是否為講師模式 (?admin=1)
+    const urlParams = new URLSearchParams(window.location.search);
+    const isAdmin = urlParams.get("admin") === "1";
+
+    let currentQuestionIndex = 0;
+    let isLocked = false;
+    let allVotesData = {};
+    let barChart = null;
+
+    // 初始化頁面
+    document.getElementById("courseTitle").textContent = COURSE_TITLE;
+    if (isAdmin) {
+      document.getElementById("adminPanel").classList.remove("hidden");
+      renderAdminTabs();
+      setupQRCode();
+    }
+
+    // 註冊 Chart.js 數字標籤套件
+    Chart.register(ChartDataLabels);
+
+    // 監聽全域控制狀態（目前題號 & 是否鎖定）
+    db.ref("pollState").on("value", (snapshot) => {
+      const state = snapshot.val() || { currentQuestionIndex: 0, isLocked: false };
+      currentQuestionIndex = state.currentQuestionIndex || 0;
+      isLocked = Boolean(state.isLocked);
+      updateUI();
+    });
+
+    // 監聽所有題目的即時票數
+    db.ref("votes").on("value", (snapshot) => {
+      allVotesData = snapshot.val() || {};
+      updateUI();
+    });
+
+    // 渲染主畫面
+    function updateUI() {
+      const q = POLL_QUESTIONS[currentQuestionIndex] || POLL_QUESTIONS[0];
+      const qVotes = allVotesData[q.id] || {};
+
+      // 計算該題各選項票數與總票數
+      const counts = q.options.map((_, idx) => Number(qVotes[`opt_${idx}`] || 0));
+      const totalVotes = counts.reduce((sum, n) => sum + n, 0);
+
+      document.getElementById("totalVotesBadge").textContent = totalVotes;
+      document.getElementById("questionStepBadge").textContent = `第 ${currentQuestionIndex + 1} 題 / 共 ${POLL_QUESTIONS.length} 題`;
+      document.getElementById("questionText").textContent = q.title;
+
+      // 更新狀態標籤
+      const statusTag = document.getElementById("votingStatusTag");
+      if (isLocked) {
+        statusTag.textContent = "已截止投票";
+        statusTag.className = "text-xs font-semibold px-2.5 py-1 rounded-full bg-rose-50 text-rose-700";
+      } else {
+        statusTag.textContent = "投票進行中";
+        statusTag.className = "text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700";
+      }
+
+      // 更新講師按鈕狀態
+      if (isAdmin) {
+        renderAdminTabs();
+        const lockBtn = document.getElementById("toggleLockBtn");
+        if (isLocked) {
+          lockBtn.textContent = "目前狀態：已鎖定（點擊重新開放）";
+          lockBtn.className = "text-xs sm:text-sm font-semibold px-4 py-2 rounded-lg bg-amber-500 text-indigo-950 hover:bg-amber-400 transition";
+        } else {
+          lockBtn.textContent = "目前狀態：開放投票中（點擊鎖定）";
+          lockBtn.className = "text-xs sm:text-sm font-semibold px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 transition";
+        }
+      }
+
+      // 檢查此瀏覽器是否已投過這一題 (輕度前端防護)
+      const storageKey = `voted_${COURSE_TITLE}_${q.id}`;
+      const savedChoiceIdx = localStorage.getItem(storageKey);
+      const hasVoted = savedChoiceIdx !== null;
+
+      const optionsArea = document.getElementById("votingOptionsArea");
+      const chartArea = document.getElementById("chartResultArea");
+      const votedNotice = document.getElementById("votedNotice");
+
+      // 顯示邏輯：已投票、已鎖定、或講師本人，直接顯示即時長條圖；否則顯示選項按鈕
+      if (hasVoted || isLocked || isAdmin) {
+        optionsArea.classList.add("hidden");
+        chartArea.classList.remove("hidden");
+
+        if (hasVoted && q.options[savedChoiceIdx]) {
+          votedNotice.classList.remove("hidden");
+          document.getElementById("myChoiceText").textContent = q.options[savedChoiceIdx];
+        } else {
+          votedNotice.classList.add("hidden");
+        }
+
+        renderBarChart(q.options, counts, totalVotes);
+      } else {
+        chartArea.classList.add("hidden");
+        optionsArea.classList.remove("hidden");
+        renderOptionButtons(q, storageKey);
+      }
+    }
+
+    // 渲染投票選項按鈕
+    function renderOptionButtons(question, storageKey) {
+      const container = document.getElementById("votingOptionsArea");
+      container.innerHTML = "";
+
+      question.options.forEach((optText, idx) => {
+        const btn = document.createElement("button");
+        btn.className = "option-card w-full text-left p-4 rounded-xl border-2 border-slate-200 hover:border-indigo-500 hover:bg-indigo-50/50 flex items-center gap-3.5 group";
+        btn.innerHTML = `
+          <span class="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-indigo-600 group-hover:text-white text-slate-600 font-bold text-sm flex items-center justify-center shrink-0 transition">
+            ${String.fromCharCode(65 + idx)}
+          </span>
+          <span class="font-medium text-slate-800 text-base">${optText}</span>
+        `;
+        btn.onclick = () => submitVote(question.id, idx, storageKey);
+        container.appendChild(btn);
+      });
+    }
+
+    // 送出投票（使用 Firebase Transaction 確保 300 人同時點擊不漏票）
+    function submitVote(questionId, optionIndex, storageKey) {
+      if (isLocked) return alert("本題已截止投票！");
+      if (localStorage.getItem(storageKey) !== null) return;
+
+      // 立即寫入本機紀錄防止連點
+      localStorage.setItem(storageKey, optionIndex);
+
+      const voteRef = db.ref(`votes/${questionId}/opt_${optionIndex}`);
+      voteRef.transaction((currentCount) => {
+        return (currentCount || 0) + 1;
+      });
+
+      updateUI();
+    }
+
+    // 繪製／更新即時水平長條圖
+    function renderBarChart(labels, counts, totalVotes) {
+      const ctx = document.getElementById("resultsBarChart").getContext("2d");
+
+      // 自動將過長的選項文字斷行，避免手機版被截斷
+      const formattedLabels = labels.map((label) => {
+        if (label.length <= 16) return label;
+        const lines = [];
+        for (let i = 0; i < label.length; i += 16) {
+          lines.push(label.slice(i, i + 16));
+        }
+        return lines;
+      });
+
+      const barColors = [
+        "rgba(79, 70, 229, 0.88)",  // Indigo
+        "rgba(14, 165, 233, 0.88)", // Sky
+        "rgba(16, 185, 129, 0.88)", // Emerald
+        "rgba(245, 158, 11, 0.88)", // Amber
+        "rgba(236, 72, 153, 0.88)"  // Pink
+      ];
+
+      if (barChart) {
+        barChart.data.labels = formattedLabels;
+        barChart.data.datasets[0].data = counts;
+        barChart.options.scales.x.suggestedMax = Math.max(...counts, 5) * 1.22;
+        barChart.update();
+        return;
+      }
+
+      barChart = new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels: formattedLabels,
+          datasets: [{
+            data: counts,
+            backgroundColor: barColors,
+            borderRadius: 8,
+            barThickness: 32
+          }]
+        },
+        options: {
+          indexAxis: "y", // 水平條狀圖，最適合中文長選項閱讀
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: { duration: 400 },
+          plugins: {
+            legend: { display: false },
+            tooltip: { enabled: false },
+            datalabels: {
+              anchor: "end",
+              align: "end",
+              color: "#1e293b",
+              font: { weight: "bold", size: 13 },
+              formatter: (value) => {
+                const pct = totalVotes > 0 ? Math.round((value / totalVotes) * 100) : 0;
+                return `${value} 票 (${pct}%)`;
+              }
+            }
+          },
+          scales: {
+            x: {
+              beginAtZero: true,
+              suggestedMax: Math.max(...counts, 5) * 1.22,
+              grid: { color: "#f1f5f9" },
+              ticks: { precision: 0, color: "#64748b" }
+            },
+            y: {
+              grid: { display: false },
+              ticks: { color: "#0f172a", font: { size: 13, weight: "600" } }
+            }
+          }
+        }
+      });
+    }
+
+    // ================= 講師控場專用函式 =================
+    function renderAdminTabs() {
+      const container = document.getElementById("adminQuestionTabs");
+      container.innerHTML = "";
+      POLL_QUESTIONS.forEach((q, idx) => {
+        const active = idx === currentQuestionIndex;
+        const btn = document.createElement("button");
+        btn.className = active
+          ? "py-2 px-3 rounded-lg bg-white text-indigo-950 font-bold text-xs sm:text-sm shadow"
+          : "py-2 px-3 rounded-lg bg-indigo-900/70 text-indigo-200 hover:bg-indigo-800 font-medium text-xs sm:text-sm transition";
+        btn.textContent = `切換至第 ${idx + 1} 題`;
+        btn.onclick = () => {
+          // 切換題目時預設自動解除鎖定
+          db.ref("pollState").set({ currentQuestionIndex: idx, isLocked: false });
+        };
+        container.appendChild(btn);
+      });
+    }
+
+    function toggleVotingLock() {
+      db.ref("pollState/isLocked").set(!isLocked);
+    }
+
+    function resetCurrentQuestionVotes() {
+      const q = POLL_QUESTIONS[currentQuestionIndex];
+      if (!confirm(`確定要清空「${q.title}」的所有票數嗎？`)) return;
+      db.ref(`votes/${q.id}`).remove();
+    }
+
+    function setupQRCode() {
+      const studentUrl = window.location.origin + window.location.pathname;
+      document.getElementById("shareUrlText").textContent = studentUrl;
+      document.getElementById("qrImage").src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(studentUrl)}`;
+    }
+
+    function toggleQRModal() {
+      document.getElementById("qrModal").classList.toggle("hidden");
+    }
+
+    function copyStudentUrl() {
+      const studentUrl = window.location.origin + window.location.pathname;
+      navigator.clipboard.writeText(studentUrl);
+      alert("已複製學員投票網址！可直接貼到線上課程聊天室。");
+    }
+
+    function exportAllResultsCSV() {
+      let csv = "﻿題號,題目,選項,得票數,得票率\n";
+      POLL_QUESTIONS.forEach((q, qIdx) => {
+        const qVotes = allVotesData[q.id] || {};
+        const counts = q.options.map((_, i) => Number(qVotes[`opt_${i}`] || 0));
+        const total = counts.reduce((a, b) => a + b, 0);
+        q.options.forEach((opt, oIdx) => {
+          const pct = total > 0 ? ((counts[oIdx] / total) * 100).toFixed(1) + "%" : "0%";
+          csv += `Q${qIdx + 1},"${q.title.replace(/"/g, '""')}","${opt.replace(/"/g, '""')}",${counts[oIdx]},${pct}\n`;
+        });
+      });
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `課程投票結果_${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+    }
+  </script>
+</body>
+</html>
